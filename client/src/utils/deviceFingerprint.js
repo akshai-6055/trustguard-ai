@@ -1,16 +1,17 @@
-// Generate a browser/device fingerprint
+// Generate a stable browser/device fingerprint
+// Avoids volatile values like full browser patch versions in navigator.userAgent
+// or dynamic display dimensions (external monitors / DPI scaling) that cause duplicate devices.
 export const generateDeviceFingerprint = async () => {
     const components = [
-        navigator.userAgent,
-        navigator.language,
-        navigator.platform,
+        getBrowserName(),
+        getOSName(),
+        navigator.platform || "",
+        navigator.language || "",
         navigator.hardwareConcurrency || "",
         navigator.deviceMemory || "",
-        `${screen.width}x${screen.height}`,
         `${screen.colorDepth}`,
-        Intl.DateTimeFormat().resolvedOptions().timeZone,
-        navigator.cookieEnabled,
-        navigator.doNotTrack || ""
+        Intl.DateTimeFormat().resolvedOptions().timeZone || "",
+        navigator.cookieEnabled
     ];
 
     const fingerprintString = components.join("|");

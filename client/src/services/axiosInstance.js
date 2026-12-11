@@ -8,12 +8,20 @@ const axiosInstance = axios.create({
   }
 });
 
-// Request Interceptor: Automatically attach JWT Token to every outgoing HTTP request
+// Request Interceptor: Automatically attach JWT Token and device telemetry headers
 axiosInstance.interceptors.request.use(
   (config) => {
     const token = localStorage.getItem("token");
     if (token) {
       config.headers["Authorization"] = `Bearer ${token}`;
+    }
+    const fingerprint = localStorage.getItem("deviceFingerprint");
+    if (fingerprint) {
+      config.headers["x-device-fingerprint"] = fingerprint;
+    }
+    const browser = localStorage.getItem("deviceBrowser");
+    if (browser) {
+      config.headers["x-device-browser"] = browser;
     }
     return config;
   },

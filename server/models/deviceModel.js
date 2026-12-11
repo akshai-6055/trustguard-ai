@@ -228,12 +228,33 @@ const recognizeDevice = async (
     );
 
 
-    // Look for exact fingerprint
-    const matchedDevice = devices.find(
+    // Look for exact fingerprint first, then fall back to matching (browser, os)
+    // so minor browser updates or screen scaling don't create duplicate devices.
+    let matchedDevice = devices.find(
         device =>
             device.fingerprint &&
             device.fingerprint === fingerprint
     );
+
+    if (!matchedDevice && browser && os) {
+        const normBrowser = browser.trim().toLowerCase();
+        const normOS = os.trim().toLowerCase();
+        const sameEnvDevices = devices
+            .filter(
+                device =>
+                    (device.browser || "").trim().toLowerCase() === normBrowser &&
+                    (device.os || "").trim().toLowerCase() === normOS
+            )
+            .sort((a, b) => {
+                // Keep Blocked highest priority so a blocked environment cannot bypass restrictions
+                const rank = { Blocked: 3, Trusted: 2, Pending: 1 };
+                const diff = (rank[b.status] || 0) - (rank[a.status] || 0);
+                if (diff !== 0) return diff;
+                return new Date(b.last_used || 0) - new Date(a.last_used || 0);
+            });
+
+        matchedDevice = sameEnvDevices[0] || null;
+    }
 
 
     // =====================================================
@@ -243,10 +264,10 @@ const recognizeDevice = async (
     if (matchedDevice) {
 
         const browserMatch =
-            matchedDevice.browser === browser;
+            (matchedDevice.browser || "").trim().toLowerCase() === (browser || "").trim().toLowerCase();
 
         const osMatch =
-            matchedDevice.os === os;
+            (matchedDevice.os || "").trim().toLowerCase() === (os || "").trim().toLowerCase();
 
         const recentlyUsed =
             matchedDevice.last_used &&
@@ -266,21 +287,23 @@ const recognizeDevice = async (
         });
 
 
-        // Do not automatically override manually blocked devices
+        // Do not automatically override manually blocked devices, and do NOT
+        // auto-promote Pending devices to Trusted without admin approval.
         let status = matchedDevice.status;
 
-        if (matchedDevice.status !== "Blocked") {
+        if (matchedDevice.status === "Trusted") {
             status = getTrustStatus(trustScore);
         }
 
 
-        // Update device
+        // Update device (including latest stable fingerprint)
         await db.execute(
             `
             UPDATE devices
             SET
                 browser = ?,
                 os = ?,
+                fingerprint = ?,
                 trust_score = ?,
                 status = ?,
                 last_used = NOW()
@@ -290,6 +313,7 @@ const recognizeDevice = async (
             [
                 browser,
                 os,
+                fingerprint || matchedDevice.fingerprint,
                 trustScore,
                 status,
                 matchedDevice.id,
@@ -408,12 +432,20 @@ const getAllDevices = async () => {
 
 // Update device status (Admin)
 const updateDeviceStatusAdmin = async (deviceId, status) => {
-    const [result] = await db.execute(
-        `UPDATE devices
-         SET status = ?
-         WHERE id = ?`,
-        [status, deviceId]
-    );
+    let sql = `UPDATE devices SET status = ? WHERE id = ?`;
+    let params = [status, deviceId];
+
+    if (status === "Trusted") {
+        // Admin explicitly verified and approved the device; restore trust_score to 100
+        // so continuous authentication immediately allows access without re-triggering MFA.
+        sql = `UPDATE devices SET status = ?, trust_score = 100 WHERE id = ?`;
+    } else if (status === "Blocked") {
+        sql = `UPDATE devices SET status = ?, trust_score = 0 WHERE id = ?`;
+    } else if (status === "Pending") {
+        sql = `UPDATE devices SET status = ?, trust_score = LEAST(trust_score, 75) WHERE id = ?`;
+    }
+
+    const [result] = await db.execute(sql, params);
     return result;
 };
 

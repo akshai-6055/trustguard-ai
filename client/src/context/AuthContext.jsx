@@ -60,6 +60,9 @@ const login = async (email, password) => {
         const os = getOSName();
         const device_name = getDeviceName();
 
+        localStorage.setItem("deviceFingerprint", fingerprint);
+        localStorage.setItem("deviceBrowser", browser);
+
         let location = "Unknown";
         try {
             const coords = await new Promise((resolve) => {
@@ -165,6 +168,9 @@ const adminLogin = async (email, password) => {
         const browser = getBrowserName();
         const os = getOSName();
         const device_name = getDeviceName();
+
+        localStorage.setItem("deviceFingerprint", fingerprint);
+        localStorage.setItem("deviceBrowser", browser);
 
         let location = "Unknown";
         try {
