@@ -250,6 +250,20 @@ const getEmployeeDashboardData = async (userId) => {
     const trustScore = scoreResults.length > 0 && scoreResults[0].avg_score !== null ? Number(scoreResults[0].avg_score) : 100;
 
     // --------------------------------------------------------
+    // Get latest active session
+    // --------------------------------------------------------
+    const [activeSessRows] = await db.query(
+        `SELECT session_id, login_time, status
+         FROM user_sessions
+         WHERE user_id = ? AND status = 'Active'
+         ORDER BY session_id DESC
+         LIMIT 1`,
+        [userId]
+    );
+
+    const activeSess = activeSessRows.length > 0 ? activeSessRows[0] : null;
+
+    // --------------------------------------------------------
     // Return dashboard data
     // --------------------------------------------------------
     return {
@@ -261,9 +275,9 @@ const getEmployeeDashboardData = async (userId) => {
         trustScore,
 
         currentSession: {
-            status: "Active",
+            status: activeSess ? activeSess.status : "Active",
             ipAddress: "127.0.0.1",
-            startedAt: new Date()
+            startedAt: activeSess ? activeSess.login_time : new Date()
         },
 
         accountStatus: user.account_status || "Active"
@@ -389,8 +403,11 @@ const getAdminDashboardData = async () => {
         `SELECT COUNT(*) AS count FROM login_history WHERE status != 'Success'`
     );
 
-    // Mock active sessions as we don't have a sessions table
-    const activeSessions = Math.max(0, Math.floor(activeUsersResult[0].count * 0.75));
+    // Query real active sessions from user_sessions table
+    const [activeSessionsResult] = await db.query(
+        `SELECT COUNT(*) AS count FROM user_sessions WHERE status = 'Active'`
+    );
+    const activeSessions = activeSessionsResult[0]?.count || 0;
 
     // --------------------------------------------------------
     // Login trends (past 7 days and past 30 days)

@@ -10,6 +10,13 @@ const mfaClearedStore = new Set(); // Stores session_id of sessions that success
  * Generate a 6-digit OTP for a session.
  */
 const generateOTP = (sessionId) => {
+    // Reuse an active OTP generated within the last 60s so concurrent requests
+    // (such as React StrictMode double-mounts) do not overwrite a valid code.
+    const existing = mfaStore.get(sessionId);
+    if (existing && existing.expiresAt - Date.now() > 4 * 60 * 1000) {
+        return existing.code;
+    }
+
     const code = Math.floor(100000 + Math.random() * 900000).toString(); // 6 digits
     const expiresAt = Date.now() + 5 * 60 * 1000; // 5 mins TTL
     

@@ -223,6 +223,25 @@ exports.login = async (req, res) => {
             );
 
 
+            // Log new device registration so admins receive an approval request
+            if (deviceResult.isNew) {
+                try {
+                    await db.query(
+                        `INSERT INTO audit_logs (user_id, action, module, description, ip_address, created_at)
+                         VALUES (?, ?, ?, ?, ?, NOW())`,
+                        [
+                            fullUser.id,
+                            "New Device Approval Request",
+                            "Device Management",
+                            `New device '${device_name || "Web Device"}' (${os || "Unknown OS"} / ${browser || "Unknown Browser"}) was registered and requires administrator approval.`,
+                            req.ip || "System"
+                        ]
+                    );
+                } catch (auditErr) {
+                    console.error("Failed to log new device request:", auditErr);
+                }
+            }
+
             // Block login if device is blocked
             if (
                 deviceResult.status === "Blocked"
@@ -490,6 +509,20 @@ exports.adminLogin = async (req, res) => {
             expiresIn: "1d"
         });
 
+        // Store admin session in user_sessions so active session count & session age are accurate
+        const adminDeviceId = deviceResult ? deviceResult.deviceId : null;
+        if (adminDeviceId) {
+            try {
+                await db.query(
+                    `INSERT INTO user_sessions (user_id, device_id, jwt_token, login_time, status)
+                     VALUES (?, ?, ?, NOW(), 'Active')`,
+                    [fullUser.id, adminDeviceId, token]
+                );
+            } catch (sessErr) {
+                console.error("Failed to insert admin session:", sessErr);
+            }
+        }
+
         await userModel.logLoginAttempt(fullUser.id, device_name, browser, "Success", location);
 
         return res.status(200).json({
@@ -563,11 +596,45 @@ exports.getProfile = async (req, res) => {
 };
 
 // Logout User
-exports.logout = (req, res) => {
-    return res.status(200).json({
-        success: true,
-        message: "Logged out successfully."
-    });
+exports.logout = async (req, res) => {
+    try {
+        const authHeader = req.headers["authorization"];
+        if (authHeader && authHeader.startsWith("Bearer ")) {
+            const token = authHeader.split(" ")[1];
+
+            // Look up session user before expiring so we can record an audit entry
+            const [sessions] = await db.query(
+                `SELECT session_id, user_id FROM user_sessions WHERE jwt_token = ? AND status = 'Active' LIMIT 1`,
+                [token]
+            );
+
+            await db.query(
+                `UPDATE user_sessions
+                 SET status = 'Expired', logout_time = NOW()
+                 WHERE jwt_token = ? AND status = 'Active'`,
+                [token]
+            );
+
+            if (sessions.length > 0) {
+                await db.query(
+                    `INSERT INTO audit_logs (user_id, action, module, description, ip_address, created_at)
+                     VALUES (?, ?, ?, ?, ?, NOW())`,
+                    [sessions[0].user_id, "User Logout", "Authentication", `Session ${sessions[0].session_id} ended via logout.`, req.ip || "System"]
+                );
+            }
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: "Logged out successfully."
+        });
+    } catch (error) {
+        console.error("Logout error:", error);
+        return res.status(200).json({
+            success: true,
+            message: "Logged out successfully."
+        });
+    }
 };
 
 // ============================================================
@@ -598,13 +665,8 @@ exports.verifyMFA = async (req, res) => {
         const isValid = verifyOTP(activeSession.session_id, code);
 
         if (isValid) {
-            // Boost device trust score slightly since they passed MFA to suppress immediate re-trigger
-            await db.query(`
-                UPDATE devices 
-                SET trust_score = LEAST(100, trust_score + 10) 
-                WHERE id = ?
-            `, [activeSession.device_id]);
-
+            // Keep Pending devices in Pending status until an administrator approves them.
+            // Only clear MFA for the current session (handled in verifyOTP) without promoting status.
             await db.query(`
                 INSERT INTO audit_logs (user_id, action, module, description, ip_address, created_at)
                 VALUES (?, ?, ?, ?, ?, NOW())
